@@ -1,0 +1,529 @@
+import json
+import os
+import re
+import calendar
+from datetime import date, datetime, time, timedelta
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+import streamlit as st
+from dotenv import load_dotenv
+from google import genai
+from google.genai import types
+
+from models.schedule import Schedule
+from services.schedule_service import load_schedules, add_schedule, update_schedule, delete_schedule
+
+st.set_page_config(page_title="OnTime", page_icon="⏰", layout="wide", initial_sidebar_state="expanded")
+load_dotenv(dotenv_path=Path(__file__).resolve().parent / ".env", override=False)
+
+# Flutter OnTime 색상 체계
+BG = "#FBF9F5"
+PRIMARY = "#B69A82"
+DARK = "#806B5C"
+TEXT = "#5B514A"
+BORDER = "#EAE2D9"
+LIGHT = "#F6F0E9"
+GREEN = "#A9BEA2"
+MOBILITY = {"walk": "도보", "bicycle": "자전거", "scooter": "킥보드", "car": "자동차"}
+LABEL_TO_MOBILITY = {v: k for k, v in MOBILITY.items()}
+BUFFER_OPTIONS = [5, 10, 15, 20, 30, 45, 60]
+WEEKDAYS = ["월", "화", "수", "목", "금", "토", "일"]
+KST = ZoneInfo("Asia/Seoul")
+
+def now_kst():
+    return datetime.now(KST)
+
+st.markdown(f"""
+<style>
+/* 전체 화면: 밝고 차분한 웜 베이지 */
+.stApp, [data-testid="stAppViewContainer"], [data-testid="stMain"] {{
+    background:{BG} !important; color:{TEXT} !important;
+    font-family:"Pretendard","Malgun Gothic",sans-serif;
+}}
+[data-testid="stHeader"] {{ background:rgba(251,249,245,.96) !important; }}
+h1,h2,h3,h4,h5,h6 {{ color:{DARK} !important; font-weight:700 !important; }}
+[data-testid="stMarkdownContainer"] p,
+[data-testid="stMarkdownContainer"] li,
+[data-testid="stMarkdownContainer"] span,
+[data-testid="stCaptionContainer"], label, legend {{ color:{TEXT} !important; }}
+[data-testid="stCaptionContainer"] {{ color:#81766D !important; font-size:.94rem !important; }}
+
+/* 사이드바 */
+[data-testid="stSidebar"], [data-testid="stSidebar"] > div {{ background:#F3EEE8 !important; }}
+[data-testid="stSidebar"] * {{ color:{TEXT} !important; }}
+
+/* 입력창 */
+.stTextInput input, .stTextArea textarea, .stNumberInput input,
+[data-baseweb="input"] input, [data-baseweb="textarea"] textarea,
+[data-testid="stDateInput"] input, [data-testid="stTimeInput"] input {{
+    background:#FFFEFC !important; color:#5B514A !important;
+    -webkit-text-fill-color:#5B514A !important;
+    border:1px solid #D9CEC3 !important; border-radius:9px !important; font-size:1rem !important;
+}}
+.stTextInput input::placeholder, .stTextArea textarea::placeholder,
+[data-baseweb="input"] input::placeholder, [data-baseweb="textarea"] textarea::placeholder {{
+    color:#958A80 !important; -webkit-text-fill-color:#958A80 !important; opacity:1 !important;
+}}
+[data-baseweb="select"] > div {{ background:#FFFEFC !important; color:#5B514A !important; border-color:#D9CEC3 !important; }}
+[data-baseweb="popover"], [data-baseweb="menu"], [role="listbox"] {{ background:#FFFEFC !important; color:#5B514A !important; }}
+[role="option"] {{ background:#FFFEFC !important; color:#5B514A !important; }}
+[role="option"]:hover, [role="option"][aria-selected="true"] {{ background:#F3EDE6 !important; color:#5B514A !important; }}
+
+/* 라디오·체크박스의 기본 파란색/남색 강조 제거 */
+input[type="radio"], input[type="checkbox"] {{ accent-color:#B69A82 !important; }}
+[data-testid="stRadio"] [role="radio"][aria-checked="true"] {{ background:#F0E8DF !important; border-color:#BDA894 !important; }}
+[data-testid="stCheckbox"] [data-baseweb="checkbox"] > div {{ background:#F7F2EC !important; border-color:#CDBEAF !important; }}
+[data-testid="stSlider"] [data-baseweb="slider"] div {{ background-color:#C7B29D !important; }}
+
+/* 버튼: 진한 검정/남색 채우기 대신 연한 색상 */
+.stButton>button, .stDownloadButton>button, .stFormSubmitButton>button {{
+    border-radius:11px !important; border:1px solid #D9CEC3 !important;
+    background:#F7F2EC !important; color:#756458 !important;
+    font-weight:650 !important; min-height:2.65rem;
+}}
+.stButton>button:hover, .stDownloadButton>button:hover {{
+    background:#EFE6DC !important; border-color:#C9B6A3 !important; color:#6D594A !important;
+}}
+.stButton>button[kind="primary"], .stFormSubmitButton>button[kind="primary"] {{
+    background:#EDE3D8 !important; color:#705D4F !important; border:1px solid #D6C5B4 !important;
+}}
+.stButton>button:focus, .stDownloadButton>button:focus {{ box-shadow:0 0 0 .15rem #E5D8CA !important; }}
+
+/* Streamlit 기본 남색/검정 영역을 부드럽게 조정 */
+[data-testid="stAppViewContainer"] [data-baseweb="tab-list"],
+[data-testid="stAppViewContainer"] [data-baseweb="tab-border"] {{
+    background:#F6F0E9 !important;
+}}
+[data-testid="stAppViewContainer"] [data-baseweb="tab"] {{
+    color:#75685E !important;
+}}
+[data-testid="stAppViewContainer"] [data-baseweb="tab"][aria-selected="true"] {{
+    color:#5B514A !important;
+    border-bottom-color:#B69A82 !important;
+}}
+[data-testid="stAlert"] [data-testid="stAlertContent"] {{
+    color:#5B514A !important;
+}}
+[data-testid="stNotification"], [data-testid="stToast"] {{
+    background:#F6F0E9 !important;
+    color:#5B514A !important;
+}}
+/* 남색 강조 박스/주요 버튼은 채도를 낮추고 글씨는 흰색 유지 */
+.stButton>button[kind="primary"],
+.stFormSubmitButton>button[kind="primary"] {{
+    background:#78869A !important;
+    border:1px solid #78869A !important;
+    color:#FFFFFF !important;
+    -webkit-text-fill-color:#FFFFFF !important;
+}}
+.stButton>button[kind="primary"]:hover,
+.stFormSubmitButton>button[kind="primary"]:hover {{
+    background:#68788E !important;
+    border-color:#68788E !important;
+    color:#FFFFFF !important;
+    -webkit-text-fill-color:#FFFFFF !important;
+}}
+[data-testid="stDataFrame"], [data-testid="stTable"] {{
+    background:#FFFEFC !important;
+    color:#5B514A !important;
+}}
+
+/* 카드·확장 패널·안내 */
+div[data-testid="stMetric"] {{ background:#FFFEFC !important; border:1px solid {BORDER} !important; padding:14px; border-radius:15px; }}
+div[data-testid="stMetric"] label, div[data-testid="stMetric"] [data-testid="stMetricValue"],
+div[data-testid="stMetric"] [data-testid="stMetricDelta"] {{ color:{TEXT} !important; }}
+div[data-testid="stExpander"] {{ background:#FFFEFC !important; border:1px solid #E5DCD2 !important; border-radius:13px; }}
+div[data-testid="stExpander"] summary, div[data-testid="stExpander"] summary span {{ color:{DARK} !important; font-weight:650 !important; }}
+.ontime-card {{ background:#FFFEFC !important; color:{TEXT} !important; border:1px solid {BORDER} !important; border-radius:16px; padding:16px 18px; margin:7px 0; font-size:1rem; line-height:1.7; }}
+.ontime-card b {{ color:{DARK} !important; font-size:1.08rem; }}
+.ontime-muted {{ color:#81766D !important; font-size:.92rem; }}
+.ontime-pill {{ display:inline-block; background:#F3EAE0 !important; color:#806B5C !important; border-radius:20px; padding:3px 10px; font-size:.84rem; font-weight:650; }}
+[data-testid="stAlert"] {{ background:#F6F1EA !important; border:1px solid #E7DDD2 !important; }}
+[data-testid="stAlert"], [data-testid="stAlert"] p, [data-testid="stAlert"] span {{ color:{TEXT} !important; }}
+.stCode, pre, code {{ color:#5B514A !important; background:#F7F3EE !important; }}
+hr {{ border-color:#EAE2D9 !important; }}
+</style>
+""", unsafe_allow_html=True)
+
+
+def get_gemini_client():
+    """Gemini 전용 키만 사용합니다. OpenAI 키를 Gemini 키로 잘못 사용하지 않습니다."""
+    key = os.getenv("GEMINI_API_KEY", "").strip()
+    if not key:
+        key = os.getenv("GOOGLE_API_KEY", "").strip()
+    if not key:
+        try:
+            key = str(st.secrets.get("GEMINI_API_KEY", "")).strip()
+        except Exception:
+            key = ""
+    if not key:
+        try:
+            key = str(st.secrets.get("GOOGLE_API_KEY", "")).strip()
+        except Exception:
+            key = ""
+    if not key:
+        return None
+    return genai.Client(api_key=key)
+
+
+def test_gemini_connection():
+    """실제 Gemini API 호출로 키/모델 연결을 확인합니다."""
+    client = get_gemini_client()
+    if client is None:
+        raise RuntimeError("Gemini API 키를 찾지 못했습니다. 프로젝트 폴더의 .env에 GEMINI_API_KEY=발급받은키 를 설정해 주세요. OPENAI_API_KEY는 Gemini 연결에 사용할 수 없습니다.")
+    model_name = os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip() or "gemini-2.5-flash"
+    response = client.models.generate_content(
+        model=model_name,
+        contents="연결 확인입니다. '연결 성공'이라고 짧게 답하세요.",
+        config=types.GenerateContentConfig(temperature=0, max_output_tokens=20),
+    )
+    if not (response.text or "").strip():
+        raise RuntimeError("API 응답이 비어 있습니다. 모델 설정을 확인해 주세요.")
+    return model_name
+
+
+@st.fragment(run_every="1s")
+def show_live_clock():
+    now = now_kst()
+    st.markdown(
+        f"**{now.strftime('%Y년 %m월 %d일')} · {WEEKDAYS[now.weekday()]}요일**　`{now.strftime('%H:%M:%S')}`",
+        help="한국 표준시(KST), 1초마다 갱신됩니다.",
+    )
+
+
+def parse_date(value, fallback):
+    try: return date.fromisoformat(str(value)[:10]) if value else fallback
+    except (TypeError, ValueError): return fallback
+
+
+def parse_time(value, fallback):
+    try:
+        m = re.search(r"(\d{1,2}):(\d{2})", str(value))
+        if m:
+            h, minute = int(m.group(1)), int(m.group(2))
+            if 0 <= h <= 23 and 0 <= minute <= 59: return time(h, minute)
+    except (TypeError, ValueError): pass
+    return fallback
+
+
+def normalize_mobility(value):
+    aliases = {"walking":"walk", "on foot":"walk", "bike":"bicycle", "cycling":"bicycle",
+               "kickboard":"scooter", "electric scooter":"scooter", "자동차":"car", "차":"car",
+               "도보":"walk", "자전거":"bicycle", "킥보드":"scooter"}
+    return value if value in MOBILITY else aliases.get(str(value).lower(), LABEL_TO_MOBILITY.get(value, "walk"))
+
+
+def analyze_schedule_with_ai(text):
+    client = get_gemini_client()
+    if client is None:
+        raise RuntimeError("Gemini API 키가 없습니다. .env의 GEMINI_API_KEY 또는 GOOGLE_API_KEY를 확인해 주세요.")
+    prompt = '''너는 일정 정보 추출 도우미다. 입력에 실제로 있는 정보만 추출하고 모르면 null로 둔다.
+날짜는 YYYY-MM-DD, 시간은 HH:MM. 이동수단은 walk/bicycle/scooter/car 중 하나.
+JSON 객체만 반환: {"title":null,"location":null,"departure_location":null,"date":null,
+"start_time":null,"mobility":null,"travel_minutes":null,"preparation_minutes":null,
+"buffer_minutes":null,"memo":""}. 현재 날짜/시간 등 입력에 없는 정보를 추측하지 마라.'''
+    response = client.models.generate_content(
+        model=(os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip() or "gemini-2.5-flash"), contents=text,
+        config=types.GenerateContentConfig(system_instruction=prompt, response_mime_type="application/json", temperature=0.1))
+    result = json.loads(response.text or "{}")
+    if not isinstance(result, dict): raise ValueError("AI 응답 형식이 올바르지 않습니다.")
+    return result
+
+
+def departure_values(day, start, travel, buffer, preparation):
+    event_dt = datetime.combine(day, start)
+    departure_dt = event_dt - timedelta(minutes=int(travel) + int(buffer))
+    preparation_dt = departure_dt - timedelta(minutes=int(preparation))
+    return event_dt, departure_dt, preparation_dt
+
+
+def load_all():
+    try: return sorted(load_schedules(), key=lambda x: (x.date, x.start_time))
+    except Exception as exc:
+        st.error(f"일정 파일을 읽지 못했습니다: {exc}")
+        return []
+
+
+def schedule_dt(s):
+    """기존 저장 데이터의 날짜/시간 형식이 달라도 안전하게 KST datetime으로 변환합니다."""
+    schedule_day = parse_date(getattr(s, "date", None), date.min)
+    schedule_time = parse_time(getattr(s, "start_time", None), time.min)
+    return datetime.combine(schedule_day, schedule_time).replace(tzinfo=KST)
+
+
+def show_schedule_card(s, show_actions=True, key_prefix="card"):
+    dep = s.departure_time or "미계산"
+    st.markdown(f'''<div class="ontime-card"><b>{s.title}</b> <span class="ontime-pill">{MOBILITY.get(s.mobility_mode, "도보")}</span><br>
+    <span class="ontime-muted">{s.date} · {s.start_time} 시작 · {dep} 출발</span><br>
+    📍 {s.location}　🚩 {s.departure_location or "출발지 미입력"}<br>
+    <span class="ontime-muted">이동 {s.travel_minutes}분 · 여유 {s.buffer_minutes}분 · 준비 {s.preparation_minutes}분</span></div>''', unsafe_allow_html=True)
+    with st.expander(f"상세 내용 · {s.title}", expanded=False):
+        st.write(f"**일정 시작:** {s.date} {s.start_time}")
+        st.write(f"**출발 시간:** {s.departure_time or '미계산'}")
+        st.write(f"**목적지:** {s.location}")
+        st.write(f"**출발지:** {s.departure_location or '미입력'}")
+        st.write(f"**이동수단:** {MOBILITY.get(s.mobility_mode, s.mobility_mode)}")
+        st.write(f"**메모:** {s.memo or '없음'}")
+        st.write("**알림 계획:** 출발 10분 전 · 5분 전 · 출발 시각 (웹 버전은 실제 푸시 발송 미지원)")
+        if show_actions:
+            c1, c2 = st.columns(2)
+            if c1.button("✏️ 수정", key=f"edit_{key_prefix}_{s.id}", use_container_width=True):
+                st.session_state.edit_schedule_id = s.id
+                st.session_state.page = "일정 등록"
+                
+                st.rerun()
+            if c2.button("🗑️ 삭제", key=f"del_{key_prefix}_{s.id}", use_container_width=True):
+                delete_schedule(s.id)
+                st.success("일정을 삭제했습니다.")
+                st.rerun()
+
+
+def calendar_view(schedules, selected_day, month):
+    first_weekday, days_in_month = calendar.monthrange(month.year, month.month)
+    cells = [None] * first_weekday + list(range(1, days_in_month + 1))
+    while len(cells) % 7: cells.append(None)
+    grouped = {}
+    for s in schedules:
+        if s.date.startswith(month.strftime("%Y-%m")):
+            d = int(s.date[-2:]); grouped[d] = grouped.get(d, 0) + 1
+    st.markdown("<div class='ontime-card'>", unsafe_allow_html=True)
+    cols = st.columns(7)
+    for i, wd in enumerate(WEEKDAYS): cols[i].markdown(f"**{wd}**")
+    for row_start in range(0, len(cells), 7):
+        cols = st.columns(7)
+        for i, day_num in enumerate(cells[row_start:row_start+7]):
+            with cols[i]:
+                if day_num is None: st.write(" ")
+                else:
+                    marker = f" ·{grouped[day_num]}" if day_num in grouped else ""
+                    label = f"{day_num}{marker}"
+                    if st.button(label, key=f"cal_{month.year}_{month.month}_{day_num}", use_container_width=True,
+                                 type="primary" if selected_day.day == day_num and selected_day.month == month.month and selected_day.year == month.year else "secondary"):
+                        st.session_state.selected_day = date(month.year, month.month, day_num)
+                        st.rerun()
+    st.markdown("</div>", unsafe_allow_html=True)
+
+
+def schedule_form_page():
+    existing = None
+    edit_id = st.session_state.get("edit_schedule_id")
+    if edit_id:
+        existing = next((x for x in load_all() if x.id == edit_id), None)
+    st.title("일정 수정" if existing else "일정 등록")
+    st.caption("일정 정보를 입력하거나 자연어로 작성해 AI가 항목을 추출하도록 할 수 있습니다.")
+    with st.expander("🤖 자연어로 일정 입력", expanded=not bool(existing)):
+        ai_text = st.text_area("일정 내용을 문장으로 입력", key="ai_text", height=90,
+                               placeholder="예: 내일 오후 2시에 진실관에서 캡스톤 수업. 집에서 걸어서 15분, 준비 20분 필요해.")
+        if st.button("AI로 정보 추출", use_container_width=True):
+            if not ai_text.strip(): st.warning("먼저 일정 내용을 입력해 주세요.")
+            else:
+                try:
+                    with st.spinner("AI가 일정 정보를 추출하고 있습니다..."):
+                        d = analyze_schedule_with_ai(ai_text.strip())
+                    st.session_state.ai_extracted = d
+                    st.success("추출 완료! 아래 입력 항목을 확인해 주세요.")
+                    st.rerun()
+                except Exception as exc: st.error(f"AI 분석 실패: {exc}")
+    extracted = st.session_state.get("ai_extracted", {}) or {}
+    def val(k, default):
+        if existing: return getattr(existing, k)
+        return extracted.get(k, default) if extracted.get(k) is not None else default
+    default_date = parse_date(val("date", now_kst().date().isoformat()), now_kst().date())
+    default_time = parse_time(val("start_time", "09:00"), time(9,0))
+    mob = normalize_mobility(val("mobility_mode", val("mobility", "walk")))
+    if existing:
+        mob = existing.mobility_mode
+    with st.form("schedule_editor", clear_on_submit=False):
+        title = st.text_input("일정 이름", value=val("title", ""))
+        location = st.text_input("목적지", value=val("location", ""))
+        departure_location = st.text_input("출발지", value=val("departure_location", ""))
+        c1,c2 = st.columns(2)
+        with c1: day = st.date_input("일정 날짜", value=default_date)
+        with c2: start = st.time_input("일정 시작 시간", value=default_time, step=300)
+        c1,c2 = st.columns(2)
+        with c1:
+            mobility_label = st.selectbox("이동수단", list(MOBILITY.values()), index=list(MOBILITY).index(mob))
+            travel = st.number_input("이동시간(분)", 0, 1440, int(val("travel_minutes", 15)), 5)
+        with c2:
+            prep = st.number_input("준비시간(분)", 0, 1440, int(val("preparation_minutes", 20)), 5)
+            old_buffer = int(val("buffer_minutes", 10))
+            if old_buffer not in BUFFER_OPTIONS: old_buffer = 10
+            buffer = st.select_slider("여유시간", options=BUFFER_OPTIONS, value=old_buffer, format_func=lambda x:f"{x}분")
+        memo = st.text_area("메모", value=val("memo", ""), height=80)
+        save = st.form_submit_button("💾 일정 저장", use_container_width=True)
+    if save:
+        if not title.strip() or not location.strip(): st.error("일정 이름과 목적지는 필수입니다.")
+        elif int(travel) < 0: st.error("이동시간을 확인해 주세요.")
+        else:
+            event, departure, prep_dt = departure_values(day, start, travel, buffer, prep)
+            fields = dict(title=title.strip(), location=location.strip(), departure_location=departure_location.strip(),
+                          date=day.isoformat(), start_time=start.strftime("%H:%M"), departure_time=departure.strftime("%H:%M"),
+                          travel_minutes=int(travel), buffer_minutes=int(buffer), preparation_minutes=int(prep),
+                          mobility_mode=LABEL_TO_MOBILITY[mobility_label], memo=memo.strip())
+            try:
+                if existing:
+                    update_schedule(existing.id, **fields)
+                    st.success("일정을 수정했습니다.")
+                else:
+                    add_schedule(Schedule.create(**fields))
+                    st.success("일정을 저장했습니다.")
+                st.session_state.pop("edit_schedule_id", None)
+                st.session_state.pop("ai_extracted", None)
+                st.session_state.page = "홈"
+                
+                st.rerun()
+            except Exception as exc: st.error(f"저장 실패: {exc}")
+        if existing and st.button("수정 취소", use_container_width=True):
+            st.session_state.pop("edit_schedule_id", None)
+            st.session_state.page = "홈"
+            st.rerun()    
+def change_page():
+    st.session_state.page = st.session_state.sidebar_navigation
+
+    if st.session_state.page != "일정 등록":
+        st.session_state.pop("edit_schedule_id", None)
+# Session state
+for key, default in {
+    "page": "홈",
+    "selected_day": now_kst().date(),
+    "calendar_month": now_kst().date().replace(day=1),
+    "list_view": True,
+    "show_howto": False,
+    "sound_enabled": True,
+    "ai_text": "",
+    "edit_schedule_id": None,
+}.items():
+    if key not in st.session_state:
+        st.session_state[key] = default
+
+
+# Sidebar navigation
+with st.sidebar:
+    st.markdown("# ⏰ OnTime")
+    st.caption("늦지 않도록, 여유롭게")
+
+    st.radio(
+        "메뉴",
+        ["홈", "전체 일정", "지난 일정", "알림 기록", "일정 등록"],
+        key="sidebar_navigation",
+        on_change=change_page
+    )
+
+    st.divider()
+    st.toggle("소리 알림 설정", key="sound_enabled")
+
+    client_ok = get_gemini_client() is not None
+    if client_ok:
+        st.info("Gemini API 키가 설정되어 있습니다. 실제 연결은 아래에서 테스트해 주세요.")
+        if st.button("🔌 Gemini API 연결 테스트", use_container_width=True, key="test_gemini_api"):
+            try:
+                with st.spinner("Gemini API 연결 확인 중..."):
+                    tested_model = test_gemini_connection()
+                st.session_state.gemini_test_result = f"성공 · {tested_model}"
+            except Exception as exc:
+                st.session_state.gemini_test_result = f"실패 · {str(exc)}"
+        result = st.session_state.get("gemini_test_result")
+        if result:
+            if result.startswith("성공"):
+                st.success(f"Gemini API 연결 {result}")
+            else:
+                st.error(f"Gemini API 연결 {result}")
+    else:
+        st.warning("Gemini API 연결 안 됨: 키를 찾지 못했습니다. 1203 폴더의 .env에 GEMINI_API_KEY=발급받은키 를 입력했는지 확인해 주세요. OpenAI 키는 사용할 수 없습니다.")
+    st.caption("웹 버전에서는 휴대전화의 백그라운드 푸시 알림을 직접 예약할 수 없습니다.")
+
+schedules = load_all()
+
+if st.session_state.page == "일정 등록":
+    schedule_form_page()
+elif st.session_state.page == "홈":
+    st.title("⏰ OnTime")
+    show_live_clock()
+    st.caption("오늘의 일정을 확인하고, 여유 있게 출발하세요.")
+    
+    c1, c2 = st.columns([4, 1])
+    with c1:
+        st.subheader("월간 달력")
+    with c2:
+        if st.button("＋ 일정 등록", use_container_width=True):
+            st.session_state.page = "일정 등록"
+            st.rerun()
+
+    m1, m2, m3 = st.columns([1, 3, 1])
+    with m1:
+        if st.button("◀ 이전 달", use_container_width=True):
+            m = st.session_state.calendar_month
+            st.session_state.calendar_month = (m.replace(day=1) - timedelta(days=1)).replace(day=1)
+            st.rerun()
+
+    with m2:
+        st.markdown(
+            f"<h3 style='text-align:center'>{st.session_state.calendar_month.year}년 {st.session_state.calendar_month.month}월</h3>",
+            unsafe_allow_html=True
+        )
+
+    with m3:
+        if st.button("다음 달 ▶", use_container_width=True):
+            m = st.session_state.calendar_month
+            st.session_state.calendar_month = (m.replace(day=28) + timedelta(days=4)).replace(day=1)
+            st.rerun()
+
+    calendar_view(schedules, st.session_state.selected_day, st.session_state.calendar_month)
+    selected = st.session_state.selected_day
+    st.subheader(f"{selected.month}월 {selected.day}일 일정")
+    st.caption(f"저장된 전체 일정 {len(schedules)}개 · Python 버전 저장 위치: data/schedules.json")
+    day_schedules = [s for s in schedules if s.date == selected.isoformat()]
+    day_schedules.sort(key=lambda x:x.start_time)
+    if not day_schedules:
+        st.info("선택한 날짜에 등록된 일정이 없습니다.")
+        if not schedules:
+            st.warning("Python 앱의 일정 저장 파일(data/schedules.json)이 비어 있습니다. Flutter 앱에 저장했던 일정은 별도 내보내기/가져오기가 필요합니다.")
+    else:
+        toggle = st.toggle("아이콘형으로 보기", value=not st.session_state.list_view, key="home_grid_toggle")
+        st.session_state.list_view = not toggle
+        if st.session_state.list_view:
+            for s in day_schedules: show_schedule_card(s, key_prefix="home")
+        else:
+            cols=st.columns(2)
+            for i,s in enumerate(day_schedules):
+                with cols[i%2]: show_schedule_card(s, key_prefix="grid")
+    with st.expander("📘 OnTime 사용 방법", expanded=st.session_state.show_howto):
+        st.markdown("1. **일정 등록** — 일정 이름, 날짜, 시간, 장소를 입력합니다.\n2. **이동시간 계산** — 이동수단과 이동·준비·여유시간을 설정합니다.\n3. **출발시간 확인** — 일정 시작시간에서 이동·여유시간을 역산합니다.\n4. **출발 알림 계획** — 출발 전 알림 계획을 확인합니다. (웹 버전은 실제 푸시 발송 미지원)")
+elif st.session_state.page == "전체 일정":
+    st.title("전체 일정")
+    mode = st.radio("보기 방식", ["월별", "주별", "전체"], horizontal=True)
+    if mode == "월별":
+        month = st.date_input("조회할 월", value=now_kst().date().replace(day=1), key="all_month")
+        items=[s for s in schedules if s.date[:7] == month.strftime("%Y-%m")]
+    elif mode == "주별":
+        anchor=st.date_input("조회할 날짜", value=now_kst().date(), key="all_week")
+        start=anchor-timedelta(days=anchor.weekday()); end=start+timedelta(days=6)
+        items=[s for s in schedules if start <= date.fromisoformat(s.date) <= end]
+        st.caption(f"{start} ~ {end}")
+    else: items=schedules
+    items.sort(key=lambda x:(x.date,x.start_time))
+    if not items: st.info("등록된 일정이 없습니다.")
+    for s in items: show_schedule_card(s, key_prefix="all")
+elif st.session_state.page == "지난 일정":
+    st.title("지난 일정")
+    now = now_kst()
+    try:
+        items = [s for s in schedules if schedule_dt(s) < now]
+        items.sort(key=schedule_dt, reverse=True)
+        if not items:
+            st.info("지난 일정이 없습니다.")
+        else:
+            st.caption(f"지난 일정 {len(items)}개")
+            for s in items:
+                show_schedule_card(s, key_prefix="past", show_actions=False)
+    except Exception as exc:
+        st.error(f"지난 일정을 불러오는 중 문제가 발생했습니다: {exc}")
+        st.caption("저장된 일정의 날짜 또는 시간 형식을 확인해 주세요. 기존 일정 데이터는 삭제하지 않았습니다.")
+elif st.session_state.page == "알림 기록":
+    st.title("알림 기록")
+    st.info("아직 기록된 알림이 없습니다.")
+    st.caption("Flutter 앱의 로컬 알림 기능은 기기에서 동작합니다. Streamlit 웹 배포에서는 브라우저를 닫은 뒤에도 울리는 모바일 푸시 알림을 제공하지 않습니다.")
+
+st.divider()
+st.caption("OnTime · 일정 관리 및 출발시간 계산")

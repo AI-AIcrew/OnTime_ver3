@@ -1,0 +1,11 @@
+1. 기존 C:\Users\YUNI\Downloads\1203\app.py를 app_backup.py 등으로 백업합니다.
+2. 압축을 풀고 app.py를 기존 1203 폴더에 덮어씁니다.
+3. .env, data 폴더 및 models, services 폴더는 삭제하거나 덮어쓰지 마세요.
+4. .env에는 Gemini에서 발급한 키를 다음과 같이 넣어야 합니다.
+   GEMINI_API_KEY=실제_Gemini_API_키
+   GEMINI_MODEL=gemini-2.5-flash
+   (OPENAI_API_KEY는 Gemini 연결에 사용할 수 없습니다.)
+5. PowerShell:
+   cd "C:\Users\YUNI\Downloads\1203"
+   python -m streamlit run app.py
+6. 사이드바의 Gemini API 연결 테스트를 눌러 결과를 확인합니다.
