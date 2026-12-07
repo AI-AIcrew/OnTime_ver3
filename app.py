@@ -224,7 +224,7 @@ JSON 객체만 반환: {"title":null,"location":null,"departure_location":null,"
 "start_time":null,"mobility":null,"travel_minutes":null,"preparation_minutes":null,
 "buffer_minutes":null,"memo":""}. 현재 날짜/시간 등 입력에 없는 정보를 추측하지 마라.'''
     response = client.models.generate_content(
-        model=(os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip() or "gemini-2.5-flash"), contents=text,
+        model=(os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite"), contents=text,
         config=types.GenerateContentConfig(system_instruction=prompt, response_mime_type="application/json", temperature=0.1))
     result = json.loads(response.text or "{}")
     if not isinstance(result, dict): raise ValueError("AI 응답 형식이 올바르지 않습니다.")
