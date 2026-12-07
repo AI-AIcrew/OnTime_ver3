@@ -30,13 +30,65 @@ MOBILITY = {"walk": "도보", "bicycle": "자전거", "scooter": "킥보드", "c
 LABEL_TO_MOBILITY = {v: k for k, v in MOBILITY.items()}
 BUFFER_OPTIONS = [5, 10, 15, 20, 30, 45, 60]
 WEEKDAYS = ["월", "화", "수", "목", "금", "토", "일"]
-BLOCKED_KEYWORDS = ["화성", "달나라", "비트코인", "주식", "로또", "ㅋㅋ", "ㅎㅎ"]
 MAX_TEXT_LEN = 100  # 모든 텍스트 입력칸 글자수 상한 100자 통일
 KST = ZoneInfo("Asia/Seoul")
+
+# 1차 비현실적 키워드 정규표현식 패턴 (행성·우주·가상세계·도메인 이탈·무의미 자모)
+UNREALISTIC_PATTERN = re.compile(
+    r"(수성|금성|화성|목성|토성|천왕성|해왕성|명왕성|달나라|우주|은하계|안드로메다|블랙홀|외계|"
+    r"이세계|천국|지옥|용궁|무릉도원|아틀란티스|호그와트|타임머신|과거여행|미래여행|차원|텔레포트|"
+    r"비트코인|주식|로또|도박|[ㄱ-ㅎㅏ-ㅣ]{2,})"
+)
 
 
 def now_kst():
     return datetime.now(KST)
+
+
+def check_unrealistic_input(title="", location="", departure=""):
+    """
+    1차 정규표현식 + 2차 Gemini AI 의미 검증을 결합해 비현실적 일정/장소를 감지합니다.
+    차단 시 (True, 차단 사유)를 반환하고, 정상 시 (False, "")를 반환합니다.
+    """
+    combined = f"{title} {location} {departure}".strip()
+    if not combined:
+        return False, ""
+
+    # 1단계: 정규표현식 패턴 매칭 (초고속 1차 방어)
+    match = UNREALISTIC_PATTERN.search(combined)
+    if match:
+        return True, f"비현실적이거나 이동 불가능한 키워드('{match.group(0)}')가 감지되었습니다. 실제 지구상의 일정과 장소를 입력해 주세요."
+
+    # 2단계: Gemini AI 의미 기반 현실성 검증 (우회 표현 방어)
+    client = get_gemini_client()
+    if client is not None:
+        try:
+            judge_prompt = (
+                "너는 일정 관리 서비스의 입력 현실성 검증기다. "
+                "주어진 일정 이름, 출발지, 목적지가 현대 지구상에서 사람이 실제로 이동하여 수행할 수 있는 현실적인 일정인지 판별하라. "
+                "우주/타 행성(목성, 화성 등), 판타지/가상 공간(호그와트, 용궁 등), 시간여행, 장난성 불가능 일정이면 realistic을 false로 반환하라. "
+                "학교, 역, 카페, 회사, 병원, 일반 지명 등 현실적인 장소라면 true로 반환하라. "
+                '반드시 JSON만 반환: {"realistic": true 또는 false, "reason": "차단 시 짧은 한국어 사유"}'
+            )
+            query = f"일정: {title or '미입력'} / 출발지: {departure or '미입력'} / 목적지: {location or '미입력'}"
+            res = client.models.generate_content(
+                model=(os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite"),
+                contents=query,
+                config=types.GenerateContentConfig(
+                    system_instruction=judge_prompt,
+                    response_mime_type="application/json",
+                    temperature=0.0,
+                ),
+            )
+            verdict = json.loads(res.text or "{}")
+            if isinstance(verdict, dict) and verdict.get("realistic") is False:
+                reason = verdict.get("reason") or "현실적으로 이동 가능한 일정이나 장소가 아닙니다."
+                return True, f"AI 현실성 검증 차단: {reason}"
+        except Exception:
+            # 네트워크 지연 등 API 일시 오류 시에는 1차 규칙 통과분 허용
+            pass
+
+    return False, ""
 
 
 st.markdown(f"""
@@ -114,7 +166,6 @@ input[type="radio"], input[type="checkbox"] {{ accent-color:#B69A82 !important; 
     background:#F6F0E9 !important;
     color:#5B514A !important;
 }}
-/* 남색 강조 박스/주요 버튼은 채도를 낮추고 글씨는 흰색 유지 */
 .stButton>button[kind="primary"],
 .stFormSubmitButton>button[kind="primary"] {{
     background:#78869A !important;
@@ -153,7 +204,7 @@ hr {{ border-color:#EAE2D9 !important; }}
 
 
 def get_gemini_client():
-    """Gemini 전용 키만 사용합니다. OpenAI 키를 Gemini 키로 잘못 사용하지 않습니다."""
+    """Gemini 전용 키만 사용합니다."""
     key = os.getenv("GEMINI_API_KEY", "").strip()
     if not key:
         key = os.getenv("GOOGLE_API_KEY", "").strip()
@@ -393,7 +444,7 @@ def schedule_form_page():
     st.title("일정 수정" if existing else "일정 등록")
     st.caption("자연어 AI 추출 또는 위치 기반 거리 계산으로 출발시간을 정확하게 역산합니다.")
 
-    # 1. 자연어 AI 입력 영역 (100자 제한)
+    # 1. 자연어 AI 입력 영역 (100자 제한 + 비현실적 키워드 감지)
     with st.expander("🤖 자연어로 일정 입력", expanded=not bool(existing)):
         ai_text = st.text_area(
             "일정 내용을 문장으로 입력",
@@ -403,19 +454,32 @@ def schedule_form_page():
             placeholder="예: 내일 오후 2시에 가톨릭관동대학교에서 수업. 강릉역에서 자동차, 준비 20분.",
         )
         if st.button("AI로 정보 추출", use_container_width=True):
-            if not ai_text.strip():
+            raw_ai = ai_text.strip()
+            if not raw_ai:
                 st.warning("먼저 일정 내용을 입력해 주세요.")
             else:
-                try:
-                    with st.spinner("AI가 일정 정보를 추출하고 있습니다..."):
-                        d = analyze_schedule_with_ai(ai_text.strip())
-                    st.session_state.ai_extracted = d
-                    st.session_state.pop("form_init_key", None)
-                    st.session_state.pop("route_info", None)
-                    st.success("추출 완료! 아래 입력 항목을 확인해 주세요.")
-                    st.rerun()
-                except Exception as exc:
-                    st.error(f"AI 분석 실패: {exc}")
+                is_bad, bad_msg = check_unrealistic_input(title=raw_ai)
+                if is_bad:
+                    st.error(f"⚠️ {bad_msg}")
+                else:
+                    try:
+                        with st.spinner("AI가 일정 정보를 추출하고 있습니다..."):
+                            d = analyze_schedule_with_ai(raw_ai)
+                        is_bad_ext, bad_ext_msg = check_unrealistic_input(
+                            title=str(d.get("title") or ""),
+                            location=str(d.get("location") or ""),
+                            departure=str(d.get("departure_location") or ""),
+                        )
+                        if is_bad_ext:
+                            st.error(f"⚠️ {bad_ext_msg}")
+                        else:
+                            st.session_state.ai_extracted = d
+                            st.session_state.pop("form_init_key", None)
+                            st.session_state.pop("route_info", None)
+                            st.success("추출 완료! 아래 입력 항목을 확인해 주세요.")
+                            st.rerun()
+                    except Exception as exc:
+                        st.error(f"AI 분석 실패: {exc}")
 
     # 폼 초기값 세션 동기화 (100자 상한 적용)
     extracted = st.session_state.get("ai_extracted", {}) or {}
@@ -440,7 +504,7 @@ def schedule_form_page():
         st.session_state.f_memo = str(val("memo", ""))[:MAX_TEXT_LEN]
         st.session_state.form_init_key = current_init_key
 
-    # 2. 위치 기반 경로 및 이동시간 자동 계산 영역 (100자 제한)
+    # 2. 위치 기반 경로 및 이동시간 자동 계산 영역 (100자 제한 + 비현실적 키워드 감지)
     st.markdown("<div class='ontime-card'><b>📍 위치 기반 거리 측정 및 이동시간 자동 계산</b><br><span class='ontime-muted'>출발지와 목적지, 이동수단을 입력한 뒤 버튼을 누르면 실제 거리(km)와 예상 이동시간(분)이 자동 반영됩니다.</span></div>", unsafe_allow_html=True)
     lc1, lc2, lc3 = st.columns([2, 2, 1])
     with lc1:
@@ -455,25 +519,27 @@ def schedule_form_page():
         dst_q = st.session_state.f_location.strip()
         if not dep_q or not dst_q:
             st.warning("⚠️ 출발지와 목적지를 모두 입력해 주세요.")
-        elif any(w in dep_q or w in dst_q for w in BLOCKED_KEYWORDS):
-            st.error("⚠️ 실제 지도에서 검색 가능한 현실적인 출발지와 목적지를 입력해 주세요. (도메인 외 입력 차단)")
         else:
-            try:
-                mob_code = LABEL_TO_MOBILITY[st.session_state.f_mobility]
-                with st.spinner(f"'{dep_q}' → '{dst_q}' 실제 경로와 소요시간을 조회하고 있습니다..."):
-                    r_info = estimate_route_minutes(dep_q, dst_q, mob_code)
-                st.session_state.f_travel = r_info["minutes"]
-                st.session_state.route_info = r_info
-                st.success(f"경로 조회 완료! 약 {r_info['distance_km']}km · {st.session_state.f_mobility} 기준 이동시간 {r_info['minutes']}분이 반영되었습니다.")
-                st.rerun()
-            except Exception as exc:
-                st.error(f"위치 경로 조회 실패: {exc}")
+            is_bad, bad_msg = check_unrealistic_input(location=dst_q, departure=dep_q)
+            if is_bad:
+                st.error(f"⚠️ {bad_msg}")
+            else:
+                try:
+                    mob_code = LABEL_TO_MOBILITY[st.session_state.f_mobility]
+                    with st.spinner(f"'{dep_q}' → '{dst_q}' 실제 경로와 소요시간을 조회하고 있습니다..."):
+                        r_info = estimate_route_minutes(dep_q, dst_q, mob_code)
+                    st.session_state.f_travel = r_info["minutes"]
+                    st.session_state.route_info = r_info
+                    st.success(f"경로 조회 완료! 약 {r_info['distance_km']}km · {st.session_state.f_mobility} 기준 이동시간 {r_info['minutes']}분이 반영되었습니다.")
+                    st.rerun()
+                except Exception as exc:
+                    st.error(f"위치 경로 조회 실패: {exc}")
 
     if st.session_state.get("route_info"):
         ri = st.session_state.route_info
         st.info(f"탐색된 경로: {st.session_state.f_departure} → {st.session_state.f_location} (약 {ri['distance_km']}km / {st.session_state.f_mobility} {ri['minutes']}분)")
 
-    # 3. 상세 정보 및 저장 폼 (100자 제한)
+    # 3. 상세 정보 및 저장 폼 (100자 제한 + 2중 비현실적 키워드 감지)
     with st.form("schedule_editor", clear_on_submit=False):
         title = st.text_input("일정 이름", key="f_title", max_chars=MAX_TEXT_LEN, placeholder="예: 캡스톤디자인 발표")
         c1, c2 = st.columns(2)
@@ -496,40 +562,46 @@ def schedule_form_page():
         clean_loc = st.session_state.f_location.strip()[:MAX_TEXT_LEN]
         clean_dep = st.session_state.f_departure.strip()[:MAX_TEXT_LEN]
         clean_memo = memo.strip()[:MAX_TEXT_LEN]
-        if any(w in clean_title or w in clean_loc or w in clean_dep for w in BLOCKED_KEYWORDS):
-            st.error("⚠️ 실제 이동 가능한 일정 이름과 현실적인 장소를 입력해 주세요. (도메인 외 입력 차단)")
-        elif len(clean_title) < 2 or len(clean_loc) < 2:
+
+        if len(clean_title) < 2 or len(clean_loc) < 2:
             st.error("⚠️ 일정 이름과 목적지는 2자 이상 필수입니다.")
         elif int(travel) <= 0 or int(travel) > 600:
             st.error("⚠️ 현실적인 이동시간(1분 ~ 600분 이내)을 입력해 주세요.")
         else:
-            event, departure, prep_dt = departure_values(day, start, travel, buffer, prep)
-            fields = dict(
-                title=clean_title,
-                location=clean_loc,
-                departure_location=clean_dep,
-                date=day.isoformat(),
-                start_time=start.strftime("%H:%M"),
-                departure_time=departure.strftime("%H:%M"),
-                travel_minutes=int(travel),
-                buffer_minutes=int(buffer),
-                preparation_minutes=int(prep),
-                mobility_mode=LABEL_TO_MOBILITY[st.session_state.f_mobility],
-                memo=clean_memo,
-            )
-            try:
-                if existing:
-                    update_schedule(existing.id, **fields)
-                    st.success("일정을 수정했습니다.")
-                else:
-                    add_schedule(Schedule.create(**fields))
-                    st.success("일정을 저장했습니다.")
-                for k in ("edit_schedule_id", "ai_extracted", "form_init_key", "route_info"):
-                    st.session_state.pop(k, None)
-                st.session_state.page = "홈"
-                st.rerun()
-            except Exception as exc:
-                st.error(f"저장 실패: {exc}")
+            with st.spinner("일정 및 장소의 현실성을 검증하고 있습니다..."):
+                is_bad, bad_msg = check_unrealistic_input(
+                    title=clean_title, location=clean_loc, departure=clean_dep
+                )
+            if is_bad:
+                st.error(f"⚠️ {bad_msg}")
+            else:
+                event, departure, prep_dt = departure_values(day, start, travel, buffer, prep)
+                fields = dict(
+                    title=clean_title,
+                    location=clean_loc,
+                    departure_location=clean_dep,
+                    date=day.isoformat(),
+                    start_time=start.strftime("%H:%M"),
+                    departure_time=departure.strftime("%H:%M"),
+                    travel_minutes=int(travel),
+                    buffer_minutes=int(buffer),
+                    preparation_minutes=int(prep),
+                    mobility_mode=LABEL_TO_MOBILITY[st.session_state.f_mobility],
+                    memo=clean_memo,
+                )
+                try:
+                    if existing:
+                        update_schedule(existing.id, **fields)
+                        st.success("일정을 수정했습니다.")
+                    else:
+                        add_schedule(Schedule.create(**fields))
+                        st.success("일정을 저장했습니다.")
+                    for k in ("edit_schedule_id", "ai_extracted", "form_init_key", "route_info"):
+                        st.session_state.pop(k, None)
+                    st.session_state.page = "홈"
+                    st.rerun()
+                except Exception as exc:
+                    st.error(f"저장 실패: {exc}")
 
     if existing and st.button("수정 취소", use_container_width=True):
         for k in ("edit_schedule_id", "form_init_key", "route_info"):
