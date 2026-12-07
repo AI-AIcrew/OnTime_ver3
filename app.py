@@ -172,7 +172,7 @@ def test_gemini_connection():
     client = get_gemini_client()
     if client is None:
         raise RuntimeError("Gemini API 키를 찾지 못했습니다. 프로젝트 폴더의 .env에 GEMINI_API_KEY=발급받은키 를 설정해 주세요. OPENAI_API_KEY는 Gemini 연결에 사용할 수 없습니다.")
-    model_name = os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip() or "gemini-2.5-flash"
+    model_name = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite"
     response = client.models.generate_content(
         model=model_name,
         contents="연결 확인입니다. '연결 성공'이라고 짧게 답하세요.",
