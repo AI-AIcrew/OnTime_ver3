@@ -34,13 +34,6 @@ WEEKDAYS = ["월", "화", "수", "목", "금", "토", "일"]
 MAX_TEXT_LEN = 100
 KST = ZoneInfo("Asia/Seoul")
 
-# 503 과부하 대비 다중 모델 우선순위 목록 (1순위 실패 시 자동으로 다음 모델 호출)
-FALLBACK_MODELS = [
-    os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite",
-    "gemini-2.5-flash-lite",
-    "gemini-2.5-flash",
-]
-
 UNREALISTIC_PATTERN = re.compile(
     r"(수성|금성|화성|목성|토성|천왕성|해왕성|명왕성|달나라|우주|은하계|안드로메다|블랙홀|외계|"
     r"이세계|천국|지옥|용궁|무릉도원|아틀란티스|호그와트|타임머신|과거여행|미래여행|차원|텔레포트|"
@@ -50,26 +43,6 @@ UNREALISTIC_PATTERN = re.compile(
 
 def now_kst():
     return datetime.now(KST)
-
-
-def generate_with_fallback(client, contents, config):
-    """503 UNAVAILABLE 등 서버 과부하 발생 시 예비 모델로 자동 전환하여 재시도합니다."""
-    last_exc = None
-    for model_name in dict.fromkeys(FALLBACK_MODELS):
-        try:
-            response = client.models.generate_content(
-                model=model_name,
-                contents=contents,
-                config=config,
-            )
-            return response, model_name
-        except Exception as exc:
-            last_exc = exc
-            err_str = str(exc).upper()
-            if "503" in err_str or "UNAVAILABLE" in err_str or "OVERLOADED" in err_str or "429" in err_str:
-                continue
-            raise
-    raise last_exc
 
 
 def check_unrealistic_input(title="", location="", departure=""):
@@ -92,8 +65,8 @@ def check_unrealistic_input(title="", location="", departure=""):
                 '반드시 JSON만 반환: {"realistic": true 또는 false, "reason": "차단 시 짧은 한국어 사유"}'
             )
             query = f"일정: {title or '미입력'} / 출발지: {departure or '미입력'} / 목적지: {location or '미입력'}"
-            res, _ = generate_with_fallback(
-                client,
+            res = client.models.generate_content(
+                model=(os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite"),
                 contents=query,
                 config=types.GenerateContentConfig(
                     system_instruction=judge_prompt,
@@ -200,14 +173,15 @@ def test_gemini_connection():
     client = get_gemini_client()
     if client is None:
         raise RuntimeError("Gemini API 키를 찾지 못했습니다. .env 또는 Streamlit Secrets에 GEMINI_API_KEY를 설정해 주세요.")
-    response, used_model = generate_with_fallback(
-        client,
+    model_name = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite"
+    response = client.models.generate_content(
+        model=model_name,
         contents="연결 확인입니다. '연결 성공'이라고 짧게 답하세요.",
         config=types.GenerateContentConfig(temperature=0, max_output_tokens=20),
     )
     if not (response.text or "").strip():
         raise RuntimeError("API 응답이 비어 있습니다. 모델 설정을 확인해 주세요.")
-    return used_model
+    return model_name
 
 
 def reverse_geocode_coords(lat, lon):
@@ -336,8 +310,8 @@ def analyze_schedule_with_ai(text):
 JSON 객체만 반환: {"title":null,"location":null,"departure_location":null,"date":null,
 "start_time":null,"mobility":null,"travel_minutes":null,"preparation_minutes":null,
 "buffer_minutes":null,"memo":""}. 현재 날짜/시간 등 입력에 없는 정보를 추측하지 마라.'''
-    response, _ = generate_with_fallback(
-        client,
+    response = client.models.generate_content(
+        model=(os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite"),
         contents=text,
         config=types.GenerateContentConfig(
             system_instruction=prompt,
