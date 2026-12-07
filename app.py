@@ -34,6 +34,13 @@ WEEKDAYS = ["월", "화", "수", "목", "금", "토", "일"]
 MAX_TEXT_LEN = 100
 KST = ZoneInfo("Asia/Seoul")
 
+# 503 과부하 대비 다중 모델 우선순위 목록 (1순위 실패 시 자동으로 다음 모델 호출)
+FALLBACK_MODELS = [
+    os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite",
+    "gemini-2.5-flash-lite",
+    "gemini-2.5-flash",
+]
+
 UNREALISTIC_PATTERN = re.compile(
     r"(수성|금성|화성|목성|토성|천왕성|해왕성|명왕성|달나라|우주|은하계|안드로메다|블랙홀|외계|"
     r"이세계|천국|지옥|용궁|무릉도원|아틀란티스|호그와트|타임머신|과거여행|미래여행|차원|텔레포트|"
@@ -43,6 +50,26 @@ UNREALISTIC_PATTERN = re.compile(
 
 def now_kst():
     return datetime.now(KST)
+
+
+def generate_with_fallback(client, contents, config):
+    """503 UNAVAILABLE 등 서버 과부하 발생 시 예비 모델로 자동 전환하여 재시도합니다."""
+    last_exc = None
+    for model_name in dict.fromkeys(FALLBACK_MODELS):
+        try:
+            response = client.models.generate_content(
+                model=model_name,
+                contents=contents,
+                config=config,
+            )
+            return response, model_name
+        except Exception as exc:
+            last_exc = exc
+            err_str = str(exc).upper()
+            if "503" in err_str or "UNAVAILABLE" in err_str or "OVERLOADED" in err_str or "429" in err_str:
+                continue
+            raise
+    raise last_exc
 
 
 def check_unrealistic_input(title="", location="", departure=""):
@@ -65,8 +92,8 @@ def check_unrealistic_input(title="", location="", departure=""):
                 '반드시 JSON만 반환: {"realistic": true 또는 false, "reason": "차단 시 짧은 한국어 사유"}'
             )
             query = f"일정: {title or '미입력'} / 출발지: {departure or '미입력'} / 목적지: {location or '미입력'}"
-            res = client.models.generate_content(
-                model=(os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite"),
+            res, _ = generate_with_fallback(
+                client,
                 contents=query,
                 config=types.GenerateContentConfig(
                     system_instruction=judge_prompt,
@@ -173,15 +200,14 @@ def test_gemini_connection():
     client = get_gemini_client()
     if client is None:
         raise RuntimeError("Gemini API 키를 찾지 못했습니다. .env 또는 Streamlit Secrets에 GEMINI_API_KEY를 설정해 주세요.")
-    model_name = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite"
-    response = client.models.generate_content(
-        model=model_name,
+    response, used_model = generate_with_fallback(
+        client,
         contents="연결 확인입니다. '연결 성공'이라고 짧게 답하세요.",
         config=types.GenerateContentConfig(temperature=0, max_output_tokens=20),
     )
     if not (response.text or "").strip():
         raise RuntimeError("API 응답이 비어 있습니다. 모델 설정을 확인해 주세요.")
-    return model_name
+    return used_model
 
 
 def reverse_geocode_coords(lat, lon):
@@ -310,8 +336,8 @@ def analyze_schedule_with_ai(text):
 JSON 객체만 반환: {"title":null,"location":null,"departure_location":null,"date":null,
 "start_time":null,"mobility":null,"travel_minutes":null,"preparation_minutes":null,
 "buffer_minutes":null,"memo":""}. 현재 날짜/시간 등 입력에 없는 정보를 추측하지 마라.'''
-    response = client.models.generate_content(
-        model=(os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite"),
+    response, _ = generate_with_fallback(
+        client,
         contents=text,
         config=types.GenerateContentConfig(
             system_instruction=prompt,
@@ -480,7 +506,6 @@ def schedule_form_page():
     # 2. 현재 내 위치 GPS 자동 감지 + 좌표 기반 경로/이동시간 자동 계산
     st.markdown("<div class='ontime-card'><b>📍 현재 내 위치(GPS) 감지 및 좌표 기반 이동시간 계산</b><br><span class='ontime-muted'>브라우저 GPS로 내 현재 위치를 자동 입력하거나, 출발지·목적지 좌표로 실제 도로 거리와 이동시간을 계산합니다.</span></div>", unsafe_allow_html=True)
 
-    # GPS 요청 활성화 시 브라우저 Geolocation API 호출
     if st.session_state.get("request_gps"):
         loc_data = get_geolocation(component_key="ontime_gps_sensor")
         if loc_data:
@@ -496,7 +521,6 @@ def schedule_form_page():
                 st.session_state.gps_coords = (lat, lon)
                 st.session_state.request_gps = False
 
-                # 목적지가 이미 입력되어 있으면 이동시간까지 즉시 자동 계산
                 dst_now = st.session_state.f_location.strip()
                 if dst_now and not check_unrealistic_input(location=dst_now)[0]:
                     try:
