@@ -11,6 +11,7 @@ import streamlit as st
 from dotenv import load_dotenv
 from google import genai
 from google.genai import types
+from streamlit_js_eval import get_geolocation
 
 from models.schedule import Schedule
 from services.schedule_service import load_schedules, add_schedule, update_schedule, delete_schedule
@@ -30,10 +31,9 @@ MOBILITY = {"walk": "도보", "bicycle": "자전거", "scooter": "킥보드", "c
 LABEL_TO_MOBILITY = {v: k for k, v in MOBILITY.items()}
 BUFFER_OPTIONS = [5, 10, 15, 20, 30, 45, 60]
 WEEKDAYS = ["월", "화", "수", "목", "금", "토", "일"]
-MAX_TEXT_LEN = 100  # 모든 텍스트 입력칸 글자수 상한 100자 통일
+MAX_TEXT_LEN = 100
 KST = ZoneInfo("Asia/Seoul")
 
-# 1차 비현실적 키워드 정규표현식 패턴 (행성·우주·가상세계·도메인 이탈·무의미 자모)
 UNREALISTIC_PATTERN = re.compile(
     r"(수성|금성|화성|목성|토성|천왕성|해왕성|명왕성|달나라|우주|은하계|안드로메다|블랙홀|외계|"
     r"이세계|천국|지옥|용궁|무릉도원|아틀란티스|호그와트|타임머신|과거여행|미래여행|차원|텔레포트|"
@@ -46,20 +46,14 @@ def now_kst():
 
 
 def check_unrealistic_input(title="", location="", departure=""):
-    """
-    1차 정규표현식 + 2차 Gemini AI 의미 검증을 결합해 비현실적 일정/장소를 감지합니다.
-    차단 시 (True, 차단 사유)를 반환하고, 정상 시 (False, "")를 반환합니다.
-    """
     combined = f"{title} {location} {departure}".strip()
     if not combined:
         return False, ""
 
-    # 1단계: 정규표현식 패턴 매칭 (초고속 1차 방어)
     match = UNREALISTIC_PATTERN.search(combined)
     if match:
         return True, f"비현실적이거나 이동 불가능한 키워드('{match.group(0)}')가 감지되었습니다. 실제 지구상의 일정과 장소를 입력해 주세요."
 
-    # 2단계: Gemini AI 의미 기반 현실성 검증 (우회 표현 방어)
     client = get_gemini_client()
     if client is not None:
         try:
@@ -92,7 +86,6 @@ def check_unrealistic_input(title="", location="", departure=""):
 
 st.markdown(f"""
 <style>
-/* 전체 화면: 밝고 차분한 웜 베이지 */
 .stApp, [data-testid="stAppViewContainer"], [data-testid="stMain"] {{
     background:{BG} !important; color:{TEXT} !important;
     font-family:"Pretendard","Malgun Gothic",sans-serif;
@@ -105,11 +98,9 @@ h1,h2,h3,h4,h5,h6 {{ color:{DARK} !important; font-weight:700 !important; }}
 [data-testid="stCaptionContainer"], label, legend {{ color:{TEXT} !important; }}
 [data-testid="stCaptionContainer"] {{ color:#81766D !important; font-size:.94rem !important; }}
 
-/* 사이드바 */
 [data-testid="stSidebar"], [data-testid="stSidebar"] > div {{ background:#F3EEE8 !important; }}
 [data-testid="stSidebar"] * {{ color:{TEXT} !important; }}
 
-/* 입력창 */
 .stTextInput input, .stTextArea textarea, .stNumberInput input,
 [data-baseweb="input"] input, [data-baseweb="textarea"] textarea,
 [data-testid="stDateInput"] input, [data-testid="stTimeInput"] input {{
@@ -126,13 +117,11 @@ h1,h2,h3,h4,h5,h6 {{ color:{DARK} !important; font-weight:700 !important; }}
 [role="option"] {{ background:#FFFEFC !important; color:#5B514A !important; }}
 [role="option"]:hover, [role="option"][aria-selected="true"] {{ background:#F3EDE6 !important; color:#5B514A !important; }}
 
-/* 라디오·체크박스의 기본 파란색/남색 강조 제거 */
 input[type="radio"], input[type="checkbox"] {{ accent-color:#B69A82 !important; }}
 [data-testid="stRadio"] [role="radio"][aria-checked="true"] {{ background:#F0E8DF !important; border-color:#BDA894 !important; }}
 [data-testid="stCheckbox"] [data-baseweb="checkbox"] > div {{ background:#F7F2EC !important; border-color:#CDBEAF !important; }}
 [data-testid="stSlider"] [data-baseweb="slider"] div {{ background-color:#C7B29D !important; }}
 
-/* 버튼: 진한 검정/남색 채우기 대신 연한 색상 */
 .stButton>button, .stDownloadButton>button, .stFormSubmitButton>button {{
     border-radius:11px !important; border:1px solid #D9CEC3 !important;
     background:#F7F2EC !important; color:#756458 !important;
@@ -142,49 +131,17 @@ input[type="radio"], input[type="checkbox"] {{ accent-color:#B69A82 !important; 
     background:#EFE6DC !important; border-color:#C9B6A3 !important; color:#6D594A !important;
 }}
 .stButton>button[kind="primary"], .stFormSubmitButton>button[kind="primary"] {{
-    background:#EDE3D8 !important; color:#705D4F !important; border:1px solid #D6C5B4 !important;
-}}
-.stButton>button:focus, .stDownloadButton>button:focus {{ box-shadow:0 0 0 .15rem #E5D8CA !important; }}
-
-/* Streamlit 기본 남색/검정 영역을 부드럽게 조정 */
-[data-testid="stAppViewContainer"] [data-baseweb="tab-list"],
-[data-testid="stAppViewContainer"] [data-baseweb="tab-border"] {{
-    background:#F6F0E9 !important;
-}}
-[data-testid="stAppViewContainer"] [data-baseweb="tab"] {{
-    color:#75685E !important;
-}}
-[data-testid="stAppViewContainer"] [data-baseweb="tab"][aria-selected="true"] {{
-    color:#5B514A !important;
-    border-bottom-color:#B69A82 !important;
-}}
-[data-testid="stAlert"] [data-testid="stAlertContent"] {{
-    color:#5B514A !important;
-}}
-[data-testid="stNotification"], [data-testid="stToast"] {{
-    background:#F6F0E9 !important;
-    color:#5B514A !important;
-}}
-.stButton>button[kind="primary"],
-.stFormSubmitButton>button[kind="primary"] {{
     background:#78869A !important;
     border:1px solid #78869A !important;
     color:#FFFFFF !important;
     -webkit-text-fill-color:#FFFFFF !important;
 }}
-.stButton>button[kind="primary"]:hover,
-.stFormSubmitButton>button[kind="primary"]:hover {{
+.stButton>button[kind="primary"]:hover, .stFormSubmitButton>button[kind="primary"]:hover {{
     background:#68788E !important;
     border-color:#68788E !important;
     color:#FFFFFF !important;
     -webkit-text-fill-color:#FFFFFF !important;
 }}
-[data-testid="stDataFrame"], [data-testid="stTable"] {{
-    background:#FFFEFC !important;
-    color:#5B514A !important;
-}}
-
-/* 카드·확장 패널·안내 */
 div[data-testid="stMetric"] {{ background:#FFFEFC !important; border:1px solid {BORDER} !important; padding:14px; border-radius:15px; }}
 div[data-testid="stMetric"] label, div[data-testid="stMetric"] [data-testid="stMetricValue"],
 div[data-testid="stMetric"] [data-testid="stMetricDelta"] {{ color:{TEXT} !important; }}
@@ -203,27 +160,16 @@ hr {{ border-color:#EAE2D9 !important; }}
 
 
 def get_gemini_client():
-    """Gemini 전용 키만 사용합니다."""
-    key = os.getenv("GEMINI_API_KEY", "").strip()
-    if not key:
-        key = os.getenv("GOOGLE_API_KEY", "").strip()
+    key = os.getenv("GEMINI_API_KEY", "").strip() or os.getenv("GOOGLE_API_KEY", "").strip()
     if not key:
         try:
-            key = str(st.secrets.get("GEMINI_API_KEY", "")).strip()
+            key = str(st.secrets.get("GEMINI_API_KEY", "") or st.secrets.get("GOOGLE_API_KEY", "")).strip()
         except Exception:
             key = ""
-    if not key:
-        try:
-            key = str(st.secrets.get("GOOGLE_API_KEY", "")).strip()
-        except Exception:
-            key = ""
-    if not key:
-        return None
-    return genai.Client(api_key=key)
+    return genai.Client(api_key=key) if key else None
 
 
 def test_gemini_connection():
-    """실제 Gemini API 호출로 키/모델 연결을 확인합니다."""
     client = get_gemini_client()
     if client is None:
         raise RuntimeError("Gemini API 키를 찾지 못했습니다. .env 또는 Streamlit Secrets에 GEMINI_API_KEY를 설정해 주세요.")
@@ -236,6 +182,29 @@ def test_gemini_connection():
     if not (response.text or "").strip():
         raise RuntimeError("API 응답이 비어 있습니다. 모델 설정을 확인해 주세요.")
     return model_name
+
+
+def reverse_geocode_coords(lat, lon):
+    """위도·경도 좌표를 한국어 지명/주소로 변환합니다 (Nominatim Reverse Geocoding)."""
+    url = "https://nominatim.openstreetmap.org/reverse"
+    params = {
+        "lat": lat,
+        "lon": lon,
+        "format": "json",
+        "accept-language": "ko",
+    }
+    headers = {"User-Agent": "OnTime-WebApp/1.0"}
+    resp = requests.get(url, params=params, headers=headers, timeout=6)
+    resp.raise_for_status()
+    data = resp.json()
+    addr = data.get("address", {})
+    parts = [
+        addr.get("city") or addr.get("county") or "",
+        addr.get("suburb") or addr.get("borough") or addr.get("town") or addr.get("village") or "",
+        addr.get("road") or addr.get("amenity") or addr.get("building") or "",
+    ]
+    short_addr = " ".join(p for p in parts if p).strip()
+    return (short_addr or data.get("display_name", f"{round(lat, 4)}, {round(lon, 4)}"))[:MAX_TEXT_LEN]
 
 
 def geocode_place(place_name):
@@ -256,9 +225,12 @@ def geocode_place(place_name):
     return round(float(results[0]["lat"]), 5), round(float(results[0]["lon"]), 5)
 
 
-def estimate_route_minutes(departure_name, destination_name, mobility_code):
-    """출발지·목적지의 위도/경도 좌표를 조회한 뒤 OSRM 경로 탐색 API로 실제 도로 거리와 이동시간을 계산합니다."""
-    dep_lat, dep_lon = geocode_place(departure_name)
+def estimate_route_minutes(departure_name, destination_name, mobility_code, dep_coords_override=None):
+    """출발지(GPS 좌표 우선 또는 지오코딩)와 목적지 좌표 간 OSRM 실제 도로 거리와 이동시간을 계산합니다."""
+    if dep_coords_override:
+        dep_lat, dep_lon = round(dep_coords_override[0], 5), round(dep_coords_override[1], 5)
+    else:
+        dep_lat, dep_lon = geocode_place(departure_name)
     dst_lat, dst_lon = geocode_place(destination_name)
 
     osrm_url = f"http://router.project-osrm.org/route/v1/driving/{dep_lon},{dep_lat};{dst_lon},{dst_lat}"
@@ -369,7 +341,6 @@ def load_all():
 
 
 def schedule_dt(s):
-    """기존 저장 데이터의 날짜/시간 형식이 달라도 안전하게 KST datetime으로 변환합니다."""
     schedule_day = parse_date(getattr(s, "date", None), date.min)
     schedule_time = parse_time(getattr(s, "start_time", None), time.min)
     return datetime.combine(schedule_day, schedule_time).replace(tzinfo=KST)
@@ -443,16 +414,16 @@ def schedule_form_page():
         existing = next((x for x in load_all() if x.id == edit_id), None)
 
     st.title("일정 수정" if existing else "일정 등록")
-    st.caption("자연어 AI 추출 또는 좌표 기반 경로 계산으로 출발시간을 정확하게 역산합니다.")
+    st.caption("자연어 AI 추출, GPS 현재 위치 감지, 좌표 기반 경로 계산으로 출발시간을 정확하게 역산합니다.")
 
-    # 1. 자연어 AI 입력 영역 (100자 제한 + 2중 비현실적 키워드 감지)
+    # 1. 자연어 AI 입력 영역
     with st.expander("🤖 자연어로 일정 입력", expanded=not bool(existing)):
         ai_text = st.text_area(
             "일정 내용을 문장으로 입력",
             key="ai_text",
             height=90,
             max_chars=MAX_TEXT_LEN,
-            placeholder="예: 내일 오후 2시에 가톨릭관동대학교에서 수업. 강릉역에서 자동차, 준비 20분.",
+            placeholder="예: 내일 오후 2시에 가톨릭관동대학교에서 수업. 자동차로 갈 거고 준비 20분.",
         )
         if st.button("AI로 정보 추출", use_container_width=True):
             raw_ai = ai_text.strip()
@@ -477,12 +448,13 @@ def schedule_form_page():
                             st.session_state.ai_extracted = d
                             st.session_state.pop("form_init_key", None)
                             st.session_state.pop("route_info", None)
+                            st.session_state.pop("gps_coords", None)
                             st.success("추출 완료! 아래 입력 항목을 확인해 주세요.")
                             st.rerun()
                     except Exception as exc:
                         st.error(f"AI 분석 실패: {exc}")
 
-    # 폼 초기값 세션 동기화 (100자 상한 적용)
+    # 폼 초기값 세션 동기화
     extracted = st.session_state.get("ai_extracted", {}) or {}
     current_init_key = f"edit_{edit_id}" if existing else f"ai_{hash(json.dumps(extracted, sort_keys=True, default=str))}"
     if st.session_state.get("form_init_key") != current_init_key:
@@ -505,36 +477,79 @@ def schedule_form_page():
         st.session_state.f_memo = str(val("memo", ""))[:MAX_TEXT_LEN]
         st.session_state.form_init_key = current_init_key
 
-    # 2. 좌표 기반 경로 및 이동시간 자동 계산 영역 (Nominatim 지오코딩 + OSRM 경로 탐색)
-    st.markdown("<div class='ontime-card'><b>📍 좌표 기반 위치 탐색 및 이동시간 자동 계산</b><br><span class='ontime-muted'>출발지와 목적지의 위도·경도 좌표를 변환한 뒤 실제 도로 거리(km)와 이동수단별 예상 소요시간(분)을 자동 계산합니다.</span></div>", unsafe_allow_html=True)
+    # 2. 현재 내 위치 GPS 자동 감지 + 좌표 기반 경로/이동시간 자동 계산
+    st.markdown("<div class='ontime-card'><b>📍 현재 내 위치(GPS) 감지 및 좌표 기반 이동시간 계산</b><br><span class='ontime-muted'>브라우저 GPS로 내 현재 위치를 자동 입력하거나, 출발지·목적지 좌표로 실제 도로 거리와 이동시간을 계산합니다.</span></div>", unsafe_allow_html=True)
+
+    # GPS 요청 활성화 시 브라우저 Geolocation API 호출
+    if st.session_state.get("request_gps"):
+        loc_data = get_geolocation(component_key="ontime_gps_sensor")
+        if loc_data:
+            if "coords" in loc_data:
+                lat = loc_data["coords"]["latitude"]
+                lon = loc_data["coords"]["longitude"]
+                try:
+                    detected_addr = reverse_geocode_coords(lat, lon)
+                except Exception:
+                    detected_addr = f"현재 위치 ({round(lat, 4)}, {round(lon, 4)})"
+
+                st.session_state.f_departure = detected_addr
+                st.session_state.gps_coords = (lat, lon)
+                st.session_state.request_gps = False
+
+                # 목적지가 이미 입력되어 있으면 이동시간까지 즉시 자동 계산
+                dst_now = st.session_state.f_location.strip()
+                if dst_now and not check_unrealistic_input(location=dst_now)[0]:
+                    try:
+                        mob_code = LABEL_TO_MOBILITY[st.session_state.f_mobility]
+                        r_info = estimate_route_minutes(detected_addr, dst_now, mob_code, dep_coords_override=(lat, lon))
+                        st.session_state.f_travel = r_info["minutes"]
+                        st.session_state.route_info = r_info
+                    except Exception:
+                        pass
+                st.rerun()
+            elif "error" in loc_data:
+                st.session_state.request_gps = False
+                st.error("⚠️ 브라우저 위치 권한이 거부되었거나 GPS를 불러올 수 없습니다. 브라우저 주소창 왼쪽 자물쇠 아이콘에서 '위치 권한'을 허용해 주세요.")
+
     lc1, lc2, lc3 = st.columns([2, 2, 1])
     with lc1:
-        st.text_input("출발지", key="f_departure", max_chars=MAX_TEXT_LEN, placeholder="예: 강릉역")
+        st.text_input("출발지", key="f_departure", max_chars=MAX_TEXT_LEN, placeholder="예: 강릉역 또는 아래 버튼으로 현재 위치 감지")
     with lc2:
         st.text_input("목적지", key="f_location", max_chars=MAX_TEXT_LEN, placeholder="예: 가톨릭관동대학교")
     with lc3:
         st.selectbox("이동수단", list(MOBILITY.values()), key="f_mobility")
 
-    if st.button("🗺️ 좌표 변환 및 실제 이동시간 자동 계산", use_container_width=True):
-        dep_q = st.session_state.f_departure.strip()
-        dst_q = st.session_state.f_location.strip()
-        if not dep_q or not dst_q:
-            st.warning("⚠️ 출발지와 목적지를 모두 입력해 주세요.")
-        else:
-            is_bad, bad_msg = check_unrealistic_input(location=dst_q, departure=dep_q)
-            if is_bad:
-                st.error(f"⚠️ {bad_msg}")
+    btn_c1, btn_c2 = st.columns(2)
+    with btn_c1:
+        if st.button("📡 현재 내 위치 GPS로 자동 찾기", use_container_width=True):
+            st.session_state.request_gps = True
+            st.rerun()
+    with btn_c2:
+        if st.button("🗺️ 좌표 변환 및 실제 이동시간 계산", use_container_width=True):
+            dep_q = st.session_state.f_departure.strip()
+            dst_q = st.session_state.f_location.strip()
+            if not dep_q or not dst_q:
+                st.warning("⚠️ 출발지와 목적지를 모두 입력해 주세요.")
             else:
-                try:
-                    mob_code = LABEL_TO_MOBILITY[st.session_state.f_mobility]
-                    with st.spinner(f"'{dep_q}' → '{dst_q}' 좌표 변환 및 OSRM 경로를 조회하고 있습니다..."):
-                        r_info = estimate_route_minutes(dep_q, dst_q, mob_code)
-                    st.session_state.f_travel = r_info["minutes"]
-                    st.session_state.route_info = r_info
-                    st.success(f"좌표 경로 계산 완료! 실거리 {r_info['distance_km']}km · {st.session_state.f_mobility} {r_info['minutes']}분이 자동 입력되었습니다.")
-                    st.rerun()
-                except Exception as exc:
-                    st.error(f"좌표 경로 조회 실패: {exc}")
+                is_bad, bad_msg = check_unrealistic_input(location=dst_q, departure=dep_q)
+                if is_bad:
+                    st.error(f"⚠️ {bad_msg}")
+                else:
+                    try:
+                        mob_code = LABEL_TO_MOBILITY[st.session_state.f_mobility]
+                        gps_ov = st.session_state.get("gps_coords")
+                        with st.spinner(f"'{dep_q}' → '{dst_q}' 좌표 변환 및 OSRM 경로를 조회하고 있습니다..."):
+                            r_info = estimate_route_minutes(dep_q, dst_q, mob_code, dep_coords_override=gps_ov)
+                        st.session_state.f_travel = r_info["minutes"]
+                        st.session_state.route_info = r_info
+                        st.success(f"좌표 경로 계산 완료! 실거리 {r_info['distance_km']}km · {st.session_state.f_mobility} {r_info['minutes']}분이 자동 입력되었습니다.")
+                        st.rerun()
+                    except Exception as exc:
+                        st.error(f"좌표 경로 조회 실패: {exc}")
+
+    if st.session_state.get("gps_coords") and not st.session_state.get("route_info"):
+        glat, glon = st.session_state.gps_coords
+        st.success(f"📡 **현재 GPS 위치 감지 완료:** {st.session_state.f_departure} (위도 {round(glat, 5)}, 경도 {round(glon, 5)}) — 목적지를 입력한 뒤 우측 계산 버튼을 누르세요.")
 
     if st.session_state.get("route_info"):
         ri = st.session_state.route_info
@@ -546,7 +561,7 @@ def schedule_form_page():
             f"실거리 **약 {ri['distance_km']}km** · **{st.session_state.f_mobility} {ri['minutes']}분**"
         )
 
-    # 3. 상세 정보 및 저장 폼 (100자 제한 + 2중 비현실적 키워드 감지)
+    # 3. 상세 정보 및 저장 폼
     with st.form("schedule_editor", clear_on_submit=False):
         title = st.text_input("일정 이름", key="f_title", max_chars=MAX_TEXT_LEN, placeholder="예: 캡스톤디자인 발표")
         c1, c2 = st.columns(2)
@@ -603,7 +618,7 @@ def schedule_form_page():
                     else:
                         add_schedule(Schedule.create(**fields))
                         st.success("일정을 저장했습니다.")
-                    for k in ("edit_schedule_id", "ai_extracted", "form_init_key", "route_info"):
+                    for k in ("edit_schedule_id", "ai_extracted", "form_init_key", "route_info", "gps_coords", "request_gps"):
                         st.session_state.pop(k, None)
                     st.session_state.page = "홈"
                     st.rerun()
@@ -611,7 +626,7 @@ def schedule_form_page():
                     st.error(f"저장 실패: {exc}")
 
     if existing and st.button("수정 취소", use_container_width=True):
-        for k in ("edit_schedule_id", "form_init_key", "route_info"):
+        for k in ("edit_schedule_id", "form_init_key", "route_info", "gps_coords", "request_gps"):
             st.session_state.pop(k, None)
         st.session_state.page = "홈"
         st.rerun()
@@ -624,7 +639,6 @@ def change_page():
         st.session_state.pop("form_init_key", None)
 
 
-# Session state
 for key, default in {
     "page": "홈",
     "selected_day": now_kst().date(),
@@ -639,7 +653,6 @@ for key, default in {
         st.session_state[key] = default
 
 
-# Sidebar navigation
 with st.sidebar:
     st.markdown("# ⏰ OnTime")
     st.caption("늦지 않도록, 여유롭게")
@@ -734,7 +747,7 @@ elif st.session_state.page == "홈":
                 with cols[i % 2]:
                     show_schedule_card(s, key_prefix="grid")
     with st.expander("📘 OnTime 사용 방법", expanded=st.session_state.show_howto):
-        st.markdown("1. **일정 등록** — 일정 이름, 날짜, 시간, 장소를 입력합니다.\n2. **좌표 기반 이동시간 계산** — 출발지와 목적지 좌표를 조회해 실제 거리를 자동 측정합니다.\n3. **출발시간 확인** — 일정 시작시간에서 이동·여유시간을 역산합니다.\n4. **출발 알림 계획** — 출발 전 알림 계획을 확인합니다. (웹 버전은 실제 푸시 발송 미지원)")
+        st.markdown("1. **일정 등록** — 일정 이름, 날짜, 시간, 장소를 입력합니다.\n2. **현재 위치/좌표 기반 이동시간 계산** — GPS로 내 위치를 자동 감지하거나 출발지·목적지 좌표로 실제 거리를 자동 측정합니다.\n3. **출발시간 확인** — 일정 시작시간에서 이동·여유시간을 역산합니다.\n4. **출발 알림 계획** — 출발 전 알림 계획을 확인합니다. (웹 버전은 실제 푸시 발송 미지원)")
 elif st.session_state.page == "전체 일정":
     st.title("전체 일정")
     mode = st.radio("보기 방식", ["월별", "주별", "전체"], horizontal=True)
