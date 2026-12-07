@@ -85,7 +85,6 @@ def check_unrealistic_input(title="", location="", departure=""):
                 reason = verdict.get("reason") or "현실적으로 이동 가능한 일정이나 장소가 아닙니다."
                 return True, f"AI 현실성 검증 차단: {reason}"
         except Exception:
-            # 네트워크 지연 등 API 일시 오류 시에는 1차 규칙 통과분 허용
             pass
 
     return False, ""
@@ -240,7 +239,7 @@ def test_gemini_connection():
 
 
 def geocode_place(place_name):
-    """장소명을 위도·경도 좌표로 변환합니다 (OpenStreetMap Nominatim)."""
+    """Nominatim 지오코딩을 통해 장소명을 위도·경도 좌표로 변환합니다."""
     url = "https://nominatim.openstreetmap.org/search"
     params = {
         "q": place_name,
@@ -254,11 +253,11 @@ def geocode_place(place_name):
     results = resp.json()
     if not results:
         raise ValueError(f"'{place_name}'의 위치 좌표를 찾을 수 없습니다. (예: 강릉역, 가톨릭관동대학교)")
-    return float(results[0]["lat"]), float(results[0]["lon"])
+    return round(float(results[0]["lat"]), 5), round(float(results[0]["lon"]), 5)
 
 
 def estimate_route_minutes(departure_name, destination_name, mobility_code):
-    """출발지와 목적지 좌표를 조회해 실제 경로 거리(km)와 이동시간(분)을 계산합니다."""
+    """출발지·목적지의 위도/경도 좌표를 조회한 뒤 OSRM 경로 탐색 API로 실제 도로 거리와 이동시간을 계산합니다."""
     dep_lat, dep_lon = geocode_place(departure_name)
     dst_lat, dst_lon = geocode_place(destination_name)
 
@@ -268,7 +267,7 @@ def estimate_route_minutes(departure_name, destination_name, mobility_code):
     data = resp.json()
 
     if data.get("code") != "Ok" or not data.get("routes"):
-        raise ValueError("두 지점 간의 이동 경로를 계산할 수 없습니다.")
+        raise ValueError("두 좌표 간의 이동 경로를 계산할 수 없습니다.")
 
     route = data["routes"][0]
     distance_km = round(route["distance"] / 1000.0, 2)
@@ -286,6 +285,8 @@ def estimate_route_minutes(departure_name, destination_name, mobility_code):
         est_minutes = car_minutes
 
     return {
+        "dep_coords": (dep_lat, dep_lon),
+        "dst_coords": (dst_lat, dst_lon),
         "distance_km": distance_km,
         "minutes": min(600, est_minutes),
     }
@@ -442,9 +443,9 @@ def schedule_form_page():
         existing = next((x for x in load_all() if x.id == edit_id), None)
 
     st.title("일정 수정" if existing else "일정 등록")
-    st.caption("자연어 AI 추출 또는 위치 기반 거리 계산으로 출발시간을 정확하게 역산합니다.")
+    st.caption("자연어 AI 추출 또는 좌표 기반 경로 계산으로 출발시간을 정확하게 역산합니다.")
 
-    # 1. 자연어 AI 입력 영역 (100자 제한 + 비현실적 키워드 감지)
+    # 1. 자연어 AI 입력 영역 (100자 제한 + 2중 비현실적 키워드 감지)
     with st.expander("🤖 자연어로 일정 입력", expanded=not bool(existing)):
         ai_text = st.text_area(
             "일정 내용을 문장으로 입력",
@@ -504,8 +505,8 @@ def schedule_form_page():
         st.session_state.f_memo = str(val("memo", ""))[:MAX_TEXT_LEN]
         st.session_state.form_init_key = current_init_key
 
-    # 2. 위치 기반 경로 및 이동시간 자동 계산 영역 (100자 제한 + 비현실적 키워드 감지)
-    st.markdown("<div class='ontime-card'><b>📍 위치 기반 거리 측정 및 이동시간 자동 계산</b><br><span class='ontime-muted'>출발지와 목적지, 이동수단을 입력한 뒤 버튼을 누르면 실제 거리(km)와 예상 이동시간(분)이 자동 반영됩니다.</span></div>", unsafe_allow_html=True)
+    # 2. 좌표 기반 경로 및 이동시간 자동 계산 영역 (Nominatim 지오코딩 + OSRM 경로 탐색)
+    st.markdown("<div class='ontime-card'><b>📍 좌표 기반 위치 탐색 및 이동시간 자동 계산</b><br><span class='ontime-muted'>출발지와 목적지의 위도·경도 좌표를 변환한 뒤 실제 도로 거리(km)와 이동수단별 예상 소요시간(분)을 자동 계산합니다.</span></div>", unsafe_allow_html=True)
     lc1, lc2, lc3 = st.columns([2, 2, 1])
     with lc1:
         st.text_input("출발지", key="f_departure", max_chars=MAX_TEXT_LEN, placeholder="예: 강릉역")
@@ -514,7 +515,7 @@ def schedule_form_page():
     with lc3:
         st.selectbox("이동수단", list(MOBILITY.values()), key="f_mobility")
 
-    if st.button("🗺️ 출발지·목적지 기반 이동시간 자동 채우기", use_container_width=True):
+    if st.button("🗺️ 좌표 변환 및 실제 이동시간 자동 계산", use_container_width=True):
         dep_q = st.session_state.f_departure.strip()
         dst_q = st.session_state.f_location.strip()
         if not dep_q or not dst_q:
@@ -526,18 +527,24 @@ def schedule_form_page():
             else:
                 try:
                     mob_code = LABEL_TO_MOBILITY[st.session_state.f_mobility]
-                    with st.spinner(f"'{dep_q}' → '{dst_q}' 실제 경로와 소요시간을 조회하고 있습니다..."):
+                    with st.spinner(f"'{dep_q}' → '{dst_q}' 좌표 변환 및 OSRM 경로를 조회하고 있습니다..."):
                         r_info = estimate_route_minutes(dep_q, dst_q, mob_code)
                     st.session_state.f_travel = r_info["minutes"]
                     st.session_state.route_info = r_info
-                    st.success(f"경로 조회 완료! 약 {r_info['distance_km']}km · {st.session_state.f_mobility} 기준 이동시간 {r_info['minutes']}분이 반영되었습니다.")
+                    st.success(f"좌표 경로 계산 완료! 실거리 {r_info['distance_km']}km · {st.session_state.f_mobility} {r_info['minutes']}분이 자동 입력되었습니다.")
                     st.rerun()
                 except Exception as exc:
-                    st.error(f"위치 경로 조회 실패: {exc}")
+                    st.error(f"좌표 경로 조회 실패: {exc}")
 
     if st.session_state.get("route_info"):
         ri = st.session_state.route_info
-        st.info(f"탐색된 경로: {st.session_state.f_departure} → {st.session_state.f_location} (약 {ri['distance_km']}km / {st.session_state.f_mobility} {ri['minutes']}분)")
+        dep_lat, dep_lon = ri["dep_coords"]
+        dst_lat, dst_lon = ri["dst_coords"]
+        st.info(
+            f"📌 **좌표 탐색 결과:** {st.session_state.f_departure} ({dep_lat}, {dep_lon}) → "
+            f"{st.session_state.f_location} ({dst_lat}, {dst_lon}) | "
+            f"실거리 **약 {ri['distance_km']}km** · **{st.session_state.f_mobility} {ri['minutes']}분**"
+        )
 
     # 3. 상세 정보 및 저장 폼 (100자 제한 + 2중 비현실적 키워드 감지)
     with st.form("schedule_editor", clear_on_submit=False):
@@ -727,7 +734,7 @@ elif st.session_state.page == "홈":
                 with cols[i % 2]:
                     show_schedule_card(s, key_prefix="grid")
     with st.expander("📘 OnTime 사용 방법", expanded=st.session_state.show_howto):
-        st.markdown("1. **일정 등록** — 일정 이름, 날짜, 시간, 장소를 입력합니다.\n2. **위치 기반 이동시간 계산** — 출발지와 목적지를 입력해 실제 거리를 자동 측정합니다.\n3. **출발시간 확인** — 일정 시작시간에서 이동·여유시간을 역산합니다.\n4. **출발 알림 계획** — 출발 전 알림 계획을 확인합니다. (웹 버전은 실제 푸시 발송 미지원)")
+        st.markdown("1. **일정 등록** — 일정 이름, 날짜, 시간, 장소를 입력합니다.\n2. **좌표 기반 이동시간 계산** — 출발지와 목적지 좌표를 조회해 실제 거리를 자동 측정합니다.\n3. **출발시간 확인** — 일정 시작시간에서 이동·여유시간을 역산합니다.\n4. **출발 알림 계획** — 출발 전 알림 계획을 확인합니다. (웹 버전은 실제 푸시 발송 미지원)")
 elif st.session_state.page == "전체 일정":
     st.title("전체 일정")
     mode = st.radio("보기 방식", ["월별", "주별", "전체"], horizontal=True)
